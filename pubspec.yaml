@@ -1,0 +1,47 @@
+name: litemd
+description: "轻写Markdown - 轻量高效的移动端Markdown编辑器"
+publish_to: 'none'
+
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.10.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  cupertino_icons: ^1.0.8
+
+  provider: ^6.1.1
+
+  shared_preferences: ^2.2.2
+  path_provider: ^2.1.1
+  path: ^1.8.3
+
+  permission_handler: ^11.1.0
+
+  intl: ^0.20.2
+
+  file_picker: ^8.0.0+1
+  uuid: ^4.3.3
+
+  flutter_markdown: ^0.7.1
+  markdown: ^7.2.2
+  url_launcher: ^6.2.5
+
+  crypto: ^3.0.3
+  flutter_secure_storage: ^9.0.0
+  http: ^1.1.0
+  archive: ^3.4.10
+  share_plus: ^7.2.1
+  printing: ^5.11.0
+  pdf: ^3.10.7
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^3.0.0
+
+flutter:
+  uses-material-design: true
