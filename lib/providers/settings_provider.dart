@@ -30,6 +30,7 @@ class SettingsProvider extends ChangeNotifier {
   int get recycleBinAutoCleanDays => prefs.getInt('recycle_bin_auto_clean_days') ?? 0;
 
   bool get saveBeforeDiff => prefs.getBool('save_before_diff') ?? false;
+  int get drawerEdgeDragWidthPercent => prefs.getInt('drawer_edge_drag_width_percent') ?? 50;
 
   Future<void> setAutoSave(bool value) async {
     await prefs.setBool('auto_save', value);
@@ -114,6 +115,11 @@ class SettingsProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> setDrawerEdgeDragWidthPercent(int percent) async {
+    await prefs.setInt('drawer_edge_drag_width_percent', percent);
+    notifyListeners();
+  }
+
   Map<String, dynamic> toJson() {
     return {
       'auto_save': autoSave,
@@ -132,6 +138,7 @@ class SettingsProvider extends ChangeNotifier {
       'recent_files_limit': recentFilesLimit,
       'recycle_bin_auto_clean_days': recycleBinAutoCleanDays,
       'save_before_diff': saveBeforeDiff,
+      'drawer_edge_drag_width_percent': drawerEdgeDragWidthPercent,
     };
   }
 
@@ -198,6 +205,9 @@ class SettingsProvider extends ChangeNotifier {
     }
     if (json.containsKey('save_before_diff')) {
       await prefs.setBool('save_before_diff', json['save_before_diff'] as bool);
+    }
+    if (json.containsKey('drawer_edge_drag_width_percent')) {
+      await prefs.setInt('drawer_edge_drag_width_percent', json['drawer_edge_drag_width_percent'] as int);
     }
     notifyListeners();
   }

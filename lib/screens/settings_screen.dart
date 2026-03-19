@@ -572,6 +572,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
               subtitle: Text('${settingsProvider.recentFilesLimit} 个'),
               onTap: () => _showRecentFilesLimitDialog(settingsProvider),
             ),
+            ListTile(
+              leading: const Icon(Icons.swipe),
+              title: const Text('抽屉滑动区域'),
+              subtitle: Text('屏幕宽度的 ${settingsProvider.drawerEdgeDragWidthPercent}%'),
+              onTap: () => _showDrawerEdgeDragWidthDialog(settingsProvider),
+            ),
           ],
         );
       },
@@ -600,6 +606,53 @@ class _SettingsScreenState extends State<SettingsScreen> {
               },
             );
           }).toList(),
+        ),
+      ),
+    );
+  }
+
+  void _showDrawerEdgeDragWidthDialog(SettingsProvider settingsProvider) {
+    int selectedPercent = settingsProvider.drawerEdgeDragWidthPercent;
+
+    showDialog(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setState) => AlertDialog(
+          title: const Text('抽屉滑动区域'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('从左边缘滑动的区域宽度'),
+              const SizedBox(height: 16),
+              Slider(
+                value: selectedPercent.toDouble(),
+                min: 10,
+                max: 100,
+                divisions: 9,
+                label: '$selectedPercent%',
+                onChanged: (value) {
+                  setState(() {
+                    selectedPercent = value.round();
+                  });
+                },
+              ),
+              const SizedBox(height: 8),
+              Text('当前: $selectedPercent%'),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('取消'),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                settingsProvider.setDrawerEdgeDragWidthPercent(selectedPercent);
+                Navigator.pop(context);
+              },
+              child: const Text('确定'),
+            ),
+          ],
         ),
       ),
     );

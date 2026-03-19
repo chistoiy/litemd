@@ -11,11 +11,7 @@ import '../providers/file_provider.dart';
 import '../core/app_config.dart';
 import '../services/export_service.dart';
 
-enum EditMode {
-  editOnly,
-  previewOnly,
-  splitView,
-}
+enum EditMode { editOnly, previewOnly, splitView }
 
 class EditorScreen extends StatefulWidget {
   const EditorScreen({super.key});
@@ -24,11 +20,12 @@ class EditorScreen extends StatefulWidget {
   State<EditorScreen> createState() => _EditorScreenState();
 }
 
-class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver {
+class _EditorScreenState extends State<EditorScreen>
+    with WidgetsBindingObserver {
   final TextEditingController _controller = TextEditingController();
   final ScrollController _scrollController = ScrollController();
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
-  
+
   EditMode _editMode = EditMode.editOnly;
   bool _showFindReplace = false;
   final TextEditingController _findController = TextEditingController();
@@ -39,6 +36,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   bool _caseSensitive = false;
   List<String> _editHistory = [];
   int _historyIndex = -1;
+  bool _isPopping = false;
 
   @override
   void initState() {
@@ -51,7 +49,8 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused || state == AppLifecycleState.detached) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
       final tabProvider = context.read<TabProvider>();
       tabProvider.saveTabs();
     }
@@ -100,7 +99,10 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
       _controller.text = _editHistory[_historyIndex];
       final tabProvider = context.read<TabProvider>();
       if (tabProvider.activeTab != null) {
-        tabProvider.updateTabContent(tabProvider.activeTab!.id, _controller.text);
+        tabProvider.updateTabContent(
+          tabProvider.activeTab!.id,
+          _controller.text,
+        );
       }
     }
   }
@@ -111,9 +113,91 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
       _controller.text = _editHistory[_historyIndex];
       final tabProvider = context.read<TabProvider>();
       if (tabProvider.activeTab != null) {
-        tabProvider.updateTabContent(tabProvider.activeTab!.id, _controller.text);
+        tabProvider.updateTabContent(
+          tabProvider.activeTab!.id,
+          _controller.text,
+        );
       }
     }
+  }
+
+  Future<bool> _handleBackPress() async {
+    if (_isPopping) {
+      return false;
+    }
+
+    final tabProvider = context.read<TabProvider>();
+    final activeTab = tabProvider.activeTab;
+
+    if (activeTab != null && activeTab.isModified) {
+      final shouldSave = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('内容未保存'),
+          content: const Text('是否保存修改后再返回？'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, null),
+              child: const Text('取消'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('放弃'),
+            ),
+            FilledButton(
+              onPressed: () async {
+                if (activeTab.fileId.isNotEmpty) {
+                  final fileProvider = context.read<FileProvider>();
+                  await fileProvider.saveFileContent(
+                    activeTab.fileId,
+                    activeTab.content,
+                  );
+                }
+                tabProvider.markTabAsSaved(activeTab.id);
+                if (mounted) {
+                  Navigator.pop(context, true);
+                }
+              },
+              child: const Text('保存'),
+            ),
+          ],
+        ),
+      );
+
+      if (shouldSave == null) {
+        return false;
+      }
+
+      if (mounted) {
+        setState(() {
+          _isPopping = true;
+        });
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            Navigator.pop(context);
+            if (activeTab != null) {
+              tabProvider.closeTab(activeTab.id);
+            }
+          }
+        });
+      }
+      return false;
+    }
+
+    if (mounted) {
+      setState(() {
+        _isPopping = true;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          Navigator.pop(context);
+          if (activeTab != null) {
+            tabProvider.closeTab(activeTab.id);
+          }
+        }
+      });
+    }
+    return false;
   }
 
   @override
@@ -122,10 +206,8 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     final activeTab = tabProvider.activeTab;
     final fileProvider = context.watch<FileProvider>();
 
-    if (activeTab == null) {
-      return const Center(
-        child: Text('请打开一个文件'),
-      );
+    if (_isPopping || activeTab == null) {
+      return const Scaffold(body: Center());
     }
 
     if (_controller.text != activeTab.content) {
@@ -135,29 +217,36 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
       );
     }
 
-    return Scaffold(
-      key: _scaffoldKey,
-      appBar: _buildEditorAppBar(tabProvider, activeTab),
-      body: Column(
-        children: [
-          _buildTabBar(tabProvider),
-          if (_showFindReplace) _buildFindReplaceBar(),
-          Expanded(
-            child: _buildEditArea(tabProvider, activeTab),
-          ),
-          _buildToolbar(),
-        ],
-      ),
-      drawer: _FileManagerDrawer(
-        onFileSelected: (file) {
-          _openFileInTab(file);
-          fileProvider.addToRecentFiles(file);
-        },
+    return PopScope(
+      canPop: false,
+      onPopInvoked: (didPop) async {
+        if (didPop) return;
+        await _handleBackPress();
+      },
+      child: Scaffold(
+        key: _scaffoldKey,
+        appBar: _buildEditorAppBar(tabProvider, activeTab),
+        body: Column(
+          children: [
+            if (_showFindReplace) _buildFindReplaceBar(),
+            Expanded(child: _buildEditArea(tabProvider, activeTab)),
+            _buildToolbar(),
+          ],
+        ),
+        drawer: _FileManagerDrawer(
+          onFileSelected: (file) {
+            _openFileInTab(file);
+            fileProvider.addToRecentFiles(file);
+          },
+        ),
       ),
     );
   }
 
-  PreferredSizeWidget _buildEditorAppBar(TabProvider tabProvider, TabItem activeTab) {
+  PreferredSizeWidget _buildEditorAppBar(
+    TabProvider tabProvider,
+    TabItem activeTab,
+  ) {
     String title = activeTab.title;
     if (activeTab.isModified) {
       title += '*';
@@ -165,11 +254,11 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
 
     return AppBar(
       title: Text(title),
-      leading: Builder(
-        builder: (context) => IconButton(
-          icon: const Icon(Icons.menu),
-          onPressed: () => Scaffold.of(context).openDrawer(),
-        ),
+      leading: IconButton(
+        icon: const Icon(Icons.arrow_back),
+        onPressed: () async {
+          await _handleBackPress();
+        },
       ),
       actions: [
         PopupMenuButton<EditMode>(
@@ -185,7 +274,9 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
               child: ListTile(
                 leading: const Icon(Icons.edit),
                 title: const Text('仅编辑'),
-                trailing: _editMode == EditMode.editOnly ? const Icon(Icons.check) : null,
+                trailing: _editMode == EditMode.editOnly
+                    ? const Icon(Icons.check)
+                    : null,
               ),
             ),
             PopupMenuItem(
@@ -193,7 +284,9 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
               child: ListTile(
                 leading: const Icon(Icons.remove_red_eye),
                 title: const Text('仅预览'),
-                trailing: _editMode == EditMode.previewOnly ? const Icon(Icons.check) : null,
+                trailing: _editMode == EditMode.previewOnly
+                    ? const Icon(Icons.check)
+                    : null,
               ),
             ),
             PopupMenuItem(
@@ -201,7 +294,9 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
               child: ListTile(
                 leading: const Icon(Icons.splitscreen),
                 title: const Text('分屏'),
-                trailing: _editMode == EditMode.splitView ? const Icon(Icons.check) : null,
+                trailing: _editMode == EditMode.splitView
+                    ? const Icon(Icons.check)
+                    : null,
               ),
             ),
           ],
@@ -209,12 +304,19 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
         IconButton(
           icon: const Icon(Icons.save),
           onPressed: activeTab.isModified
-              ? () {
+              ? () async {
+                  if (activeTab.fileId.isNotEmpty) {
+                    final fileProvider = context.read<FileProvider>();
+                    await fileProvider.saveFileContent(
+                      activeTab.fileId,
+                      activeTab.content,
+                    );
+                  }
                   tabProvider.markTabAsSaved(activeTab.id);
                   if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('已保存')),
-                    );
+                    ScaffoldMessenger.of(
+                      context,
+                    ).showSnackBar(const SnackBar(content: Text('已保存')));
                   }
                 }
               : null,
@@ -224,24 +326,15 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
           itemBuilder: (context) => [
             const PopupMenuItem(
               value: 'undo',
-              child: ListTile(
-                leading: Icon(Icons.undo),
-                title: Text('撤销'),
-              ),
+              child: ListTile(leading: Icon(Icons.undo), title: Text('撤销')),
             ),
             const PopupMenuItem(
               value: 'redo',
-              child: ListTile(
-                leading: Icon(Icons.redo),
-                title: Text('重做'),
-              ),
+              child: ListTile(leading: Icon(Icons.redo), title: Text('重做')),
             ),
             const PopupMenuItem(
               value: 'find_replace',
-              child: ListTile(
-                leading: Icon(Icons.search),
-                title: Text('查找替换'),
-              ),
+              child: ListTile(leading: Icon(Icons.search), title: Text('查找替换')),
             ),
             const PopupMenuItem(
               value: 'history',
@@ -252,24 +345,15 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
             ),
             const PopupMenuItem(
               value: 'insert_image',
-              child: ListTile(
-                leading: Icon(Icons.image),
-                title: Text('插入图片'),
-              ),
+              child: ListTile(leading: Icon(Icons.image), title: Text('插入图片')),
             ),
             const PopupMenuItem(
               value: 'export',
-              child: ListTile(
-                leading: Icon(Icons.download),
-                title: Text('导出'),
-              ),
+              child: ListTile(leading: Icon(Icons.download), title: Text('导出')),
             ),
             const PopupMenuItem(
               value: 'share',
-              child: ListTile(
-                leading: Icon(Icons.share),
-                title: Text('分享'),
-              ),
+              child: ListTile(leading: Icon(Icons.share), title: Text('分享')),
             ),
           ],
         ),
@@ -354,9 +438,9 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
 
   Future<void> _exportToPdf(TabItem activeTab) async {
     try {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('正在导出PDF...')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('正在导出PDF...')));
 
       final filename = activeTab.title.replaceAll(RegExp(r'[^\w\s-]'), '_');
       final file = await ExportService.exportToPdf(
@@ -377,18 +461,18 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('PDF导出失败: $e')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('PDF导出失败: $e')));
       }
     }
   }
 
   Future<void> _exportToHtml(TabItem activeTab) async {
     try {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('正在导出HTML...')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('正在导出HTML...')));
 
       final filename = activeTab.title.replaceAll(RegExp(r'[^\w\s-]'), '_');
       final file = await ExportService.exportToHtml(
@@ -409,18 +493,18 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('HTML导出失败: $e')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('HTML导出失败: $e')));
       }
     }
   }
 
   Future<void> _exportToTxt(TabItem activeTab) async {
     try {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('正在导出TXT...')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('正在导出TXT...')));
 
       final filename = activeTab.title.replaceAll(RegExp(r'[^\w\s-]'), '_');
       final file = await ExportService.exportToTxt(
@@ -441,9 +525,9 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('TXT导出失败: $e')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('TXT导出失败: $e')));
       }
     }
   }
@@ -454,17 +538,17 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
       if (await canLaunchUrl(uri)) {
         await launchUrl(uri);
       } else {
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('无法打开文件')),
-            );
-          }
+        if (mounted) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(const SnackBar(content: Text('无法打开文件')));
         }
+      }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('打开文件失败: $e')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('打开文件失败: $e')));
       }
     }
   }
@@ -525,24 +609,21 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
       final file = File('${tempDir.path}/${activeTab.title}');
       await file.writeAsString(activeTab.content);
 
-      await Share.shareXFiles(
-        [XFile(file.path)],
-        subject: activeTab.title,
-      );
+      await Share.shareXFiles([XFile(file.path)], subject: activeTab.title);
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('分享失败: $e')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('分享失败: $e')));
       }
     }
   }
 
   Future<void> _shareAsPdf(TabItem activeTab) async {
     try {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('正在导出PDF...')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('正在导出PDF...')));
 
       final filename = activeTab.title.replaceAll(RegExp(r'[^\w\s-]'), '_');
       final file = await ExportService.exportToPdf(
@@ -550,24 +631,21 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
         filename: filename,
       );
 
-      await Share.shareXFiles(
-        [XFile(file.path)],
-        subject: activeTab.title,
-      );
+      await Share.shareXFiles([XFile(file.path)], subject: activeTab.title);
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('PDF分享失败: $e')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('PDF分享失败: $e')));
       }
     }
   }
 
   Future<void> _shareAsHtml(TabItem activeTab) async {
     try {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('正在导出HTML...')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('正在导出HTML...')));
 
       final filename = activeTab.title.replaceAll(RegExp(r'[^\w\s-]'), '_');
       final file = await ExportService.exportToHtml(
@@ -575,15 +653,12 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
         filename: filename,
       );
 
-      await Share.shareXFiles(
-        [XFile(file.path)],
-        subject: activeTab.title,
-      );
+      await Share.shareXFiles([XFile(file.path)], subject: activeTab.title);
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('HTML分享失败: $e')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('HTML分享失败: $e')));
       }
     }
   }
@@ -594,9 +669,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
       decoration: BoxDecoration(
         color: Theme.of(context).colorScheme.surfaceContainer,
         border: Border(
-          bottom: BorderSide(
-            color: Theme.of(context).dividerColor,
-          ),
+          bottom: BorderSide(color: Theme.of(context).dividerColor),
         ),
       ),
       child: Row(
@@ -741,9 +814,9 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
               child: const Text('放弃'),
             ),
             FilledButton(
-              onPressed: () {
+              onPressed: () async {
                 Navigator.pop(context);
-                _saveTab(tab, tabProvider);
+                await _saveTab(tab, tabProvider);
               },
               child: const Text('保存'),
             ),
@@ -784,7 +857,11 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     }
   }
 
-  void _saveTab(TabItem tab, TabProvider tabProvider) {
+  Future<void> _saveTab(TabItem tab, TabProvider tabProvider) async {
+    if (tab.fileId.isNotEmpty) {
+      final fileProvider = context.read<FileProvider>();
+      await fileProvider.saveFileContent(tab.fileId, tab.content);
+    }
     tabProvider.markTabAsSaved(tab.id);
     tabProvider.closeTab(tab.id);
   }
@@ -822,7 +899,10 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
                           )
                         : null,
                     border: const OutlineInputBorder(),
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
                   ),
                   onChanged: (value) => _findAllMatches(),
                 ),
@@ -830,11 +910,15 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
               const SizedBox(width: 8),
               IconButton(
                 icon: const Icon(Icons.keyboard_arrow_up),
-                onPressed: _matchPositions.isNotEmpty ? () => _findPrevious() : null,
+                onPressed: _matchPositions.isNotEmpty
+                    ? () => _findPrevious()
+                    : null,
               ),
               IconButton(
                 icon: const Icon(Icons.keyboard_arrow_down),
-                onPressed: _matchPositions.isNotEmpty ? () => _findNext() : null,
+                onPressed: _matchPositions.isNotEmpty
+                    ? () => _findNext()
+                    : null,
               ),
             ],
           ),
@@ -848,17 +932,24 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
                     hintText: '替换为',
                     prefixIcon: Icon(Icons.edit),
                     border: OutlineInputBorder(),
-                    contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    contentPadding: EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
                   ),
                 ),
               ),
               const SizedBox(width: 8),
               TextButton(
-                onPressed: _matchPositions.isNotEmpty ? () => _replaceCurrent() : null,
+                onPressed: _matchPositions.isNotEmpty
+                    ? () => _replaceCurrent()
+                    : null,
                 child: const Text('替换'),
               ),
               TextButton(
-                onPressed: _matchPositions.isNotEmpty ? () => _replaceAll() : null,
+                onPressed: _matchPositions.isNotEmpty
+                    ? () => _replaceAll()
+                    : null,
                 child: const Text('全部替换'),
               ),
             ],
@@ -925,13 +1016,10 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
 
     final content = _controller.text;
     final matches = <int>[];
-    
+
     try {
       if (_isRegexMode) {
-        final regex = RegExp(
-          query,
-          caseSensitive: _caseSensitive,
-        );
+        final regex = RegExp(query, caseSensitive: _caseSensitive);
         for (final match in regex.allMatches(content)) {
           matches.add(match.start);
         }
@@ -971,7 +1059,9 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   void _findPrevious() {
     if (_matchPositions.isEmpty) return;
     setState(() {
-      _currentMatchIndex = (_currentMatchIndex - 1 + _matchPositions.length) % _matchPositions.length;
+      _currentMatchIndex =
+          (_currentMatchIndex - 1 + _matchPositions.length) %
+          _matchPositions.length;
     });
     _highlightMatch(_matchPositions[_currentMatchIndex]);
   }
@@ -986,31 +1076,31 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
 
   void _replaceCurrent() {
     if (_matchPositions.isEmpty || _currentMatchIndex < 0) return;
-    
+
     final query = _findController.text;
     final replaceText = _replaceController.text;
     final position = _matchPositions[_currentMatchIndex];
-    
+
     final newContent = _controller.text.replaceRange(
       position,
       position + query.length,
       replaceText,
     );
-    
+
     _controller.text = newContent;
     _saveToHistory(newContent);
-    
+
     final tabProvider = context.read<TabProvider>();
     if (tabProvider.activeTab != null) {
       tabProvider.updateTabContent(tabProvider.activeTab!.id, newContent);
     }
-    
+
     _findAllMatches();
   }
 
   void _replaceAll() {
     if (_matchPositions.isEmpty) return;
-    
+
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
@@ -1037,7 +1127,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     final query = _findController.text;
     final replaceText = _replaceController.text;
     var newContent = _controller.text;
-    
+
     if (_isRegexMode) {
       try {
         final regex = RegExp(query, caseSensitive: _caseSensitive);
@@ -1048,19 +1138,22 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     } else {
       newContent = _caseSensitive
           ? newContent.replaceAll(query, replaceText)
-          : newContent.replaceAll(RegExp(query, caseSensitive: false), replaceText);
+          : newContent.replaceAll(
+              RegExp(query, caseSensitive: false),
+              replaceText,
+            );
     }
-    
+
     _controller.text = newContent;
     _saveToHistory(newContent);
-    
+
     final tabProvider = context.read<TabProvider>();
     if (tabProvider.activeTab != null) {
       tabProvider.updateTabContent(tabProvider.activeTab!.id, newContent);
     }
-    
+
     _findAllMatches();
-    
+
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('已替换 ${_matchPositions.length} 处')),
@@ -1078,10 +1171,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
         return Row(
           children: [
             Expanded(child: _buildEditor(tabProvider, activeTab)),
-            VerticalDivider(
-              color: Theme.of(context).dividerColor,
-              width: 1,
-            ),
+            VerticalDivider(color: Theme.of(context).dividerColor, width: 1),
             Expanded(child: _buildPreview(activeTab.content)),
           ],
         );
@@ -1100,10 +1190,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
         contentPadding: EdgeInsets.all(16),
       ),
       onChanged: (value) {
-        tabProvider.updateTabContent(
-          activeTab.id,
-          value,
-        );
+        tabProvider.updateTabContent(activeTab.id, value);
         if (_editHistory[_historyIndex] != value) {
           _saveToHistory(value);
         }
@@ -1129,7 +1216,9 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
         h5: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
         h6: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
         code: TextStyle(
-          backgroundColor: Theme.of(context).colorScheme.surfaceContainerHighest,
+          backgroundColor: Theme.of(
+            context,
+          ).colorScheme.surfaceContainerHighest,
           fontFamily: 'monospace',
         ),
         codeblockDecoration: BoxDecoration(
@@ -1147,9 +1236,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
             ),
           ),
         ),
-        tableBorder: TableBorder.all(
-          color: Theme.of(context).dividerColor,
-        ),
+        tableBorder: TableBorder.all(color: Theme.of(context).dividerColor),
         tableCellsDecoration: BoxDecoration(
           color: Theme.of(context).colorScheme.surfaceContainer,
         ),
@@ -1162,9 +1249,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
         color: Theme.of(context).colorScheme.surfaceContainer,
-        border: Border(
-          top: BorderSide(color: Theme.of(context).dividerColor),
-        ),
+        border: Border(top: BorderSide(color: Theme.of(context).dividerColor)),
       ),
       child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
@@ -1174,16 +1259,44 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
             _buildToolbarButton(Icons.title, 'H2', () => _insertHeading(2)),
             _buildToolbarButton(Icons.title, 'H3', () => _insertHeading(3)),
             const VerticalDivider(width: 1),
-            _buildToolbarButton(Icons.format_bold, '加粗', () => _insertSurrounding('**', '**')),
-            _buildToolbarButton(Icons.format_italic, '斜体', () => _insertSurrounding('*', '*')),
-            _buildToolbarButton(Icons.format_strikethrough, '删除线', () => _insertSurrounding('~~', '~~')),
+            _buildToolbarButton(
+              Icons.format_bold,
+              '加粗',
+              () => _insertSurrounding('**', '**'),
+            ),
+            _buildToolbarButton(
+              Icons.format_italic,
+              '斜体',
+              () => _insertSurrounding('*', '*'),
+            ),
+            _buildToolbarButton(
+              Icons.format_strikethrough,
+              '删除线',
+              () => _insertSurrounding('~~', '~~'),
+            ),
             const VerticalDivider(width: 1),
             _buildToolbarButton(Icons.list, '无序列表', () => _insertLine('- ')),
-            _buildToolbarButton(Icons.format_list_numbered, '有序列表', () => _insertLine('1. ')),
-            _buildToolbarButton(Icons.format_quote, '引用', () => _insertLine('> ')),
+            _buildToolbarButton(
+              Icons.format_list_numbered,
+              '有序列表',
+              () => _insertLine('1. '),
+            ),
+            _buildToolbarButton(
+              Icons.format_quote,
+              '引用',
+              () => _insertLine('> '),
+            ),
             const VerticalDivider(width: 1),
-            _buildToolbarButton(Icons.code, '行内代码', () => _insertSurrounding('`', '`')),
-            _buildToolbarButton(Icons.data_object, '代码块', () => _insertCodeBlock()),
+            _buildToolbarButton(
+              Icons.code,
+              '行内代码',
+              () => _insertSurrounding('`', '`'),
+            ),
+            _buildToolbarButton(
+              Icons.data_object,
+              '代码块',
+              () => _insertCodeBlock(),
+            ),
             const VerticalDivider(width: 1),
             _buildToolbarButton(Icons.link, '链接', () => _insertLink()),
             _buildToolbarButton(Icons.image, '图片', () => _insertImage()),
@@ -1197,7 +1310,11 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     );
   }
 
-  Widget _buildToolbarButton(IconData icon, String tooltip, VoidCallback onPressed) {
+  Widget _buildToolbarButton(
+    IconData icon,
+    String tooltip,
+    VoidCallback onPressed,
+  ) {
     return Tooltip(
       message: tooltip,
       child: IconButton(
@@ -1217,7 +1334,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   void _insertSurrounding(String prefix, String suffix) {
     final selection = _controller.selection;
     final selectedText = selection.textInside(_controller.text);
-    
+
     if (selectedText.isNotEmpty) {
       final newText = _controller.text.replaceRange(
         selection.start,
@@ -1234,7 +1351,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
         offset: _controller.selection.baseOffset - suffix.length,
       );
     }
-    
+
     _saveToHistory(_controller.text);
     final tabProvider = context.read<TabProvider>();
     if (tabProvider.activeTab != null) {
@@ -1245,14 +1362,16 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   void _insertLine(String prefix) {
     final cursorPos = _controller.selection.baseOffset;
     final text = _controller.text;
-    
+
     int lineStart = text.lastIndexOf('\n', cursorPos - 1);
     if (lineStart == -1) lineStart = 0;
-    
+
     final newText = text.replaceRange(lineStart, lineStart, prefix);
     _controller.text = newText;
-    _controller.selection = TextSelection.collapsed(offset: cursorPos + prefix.length);
-    
+    _controller.selection = TextSelection.collapsed(
+      offset: cursorPos + prefix.length,
+    );
+
     _saveToHistory(_controller.text);
     final tabProvider = context.read<TabProvider>();
     if (tabProvider.activeTab != null) {
@@ -1294,8 +1413,10 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     final cursorPos = _controller.selection.baseOffset;
     final newText = _controller.text.replaceRange(cursorPos, cursorPos, text);
     _controller.text = newText;
-    _controller.selection = TextSelection.collapsed(offset: cursorPos + text.length);
-    
+    _controller.selection = TextSelection.collapsed(
+      offset: cursorPos + text.length,
+    );
+
     _saveToHistory(_controller.text);
     final tabProvider = context.read<TabProvider>();
     if (tabProvider.activeTab != null) {
@@ -1334,10 +1455,8 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   }
 
   void _pickLocalImage() async {
-    final result = await FilePicker.platform.pickFiles(
-      type: FileType.image,
-    );
-    
+    final result = await FilePicker.platform.pickFiles(type: FileType.image);
+
     if (result != null && result.files.isNotEmpty) {
       final fileName = result.files.first.name;
       final imageSyntax = '![$fileName](${result.files.first.path})';
@@ -1348,7 +1467,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   void _showImageUrlDialog() {
     final urlController = TextEditingController();
     final altController = TextEditingController();
-    
+
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
@@ -1381,7 +1500,9 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
           FilledButton(
             onPressed: () {
               Navigator.pop(context);
-              final alt = altController.text.isNotEmpty ? altController.text : '图片';
+              final alt = altController.text.isNotEmpty
+                  ? altController.text
+                  : '图片';
               final url = urlController.text;
               if (url.isNotEmpty) {
                 final imageSyntax = '![$alt]($url)';
@@ -1409,7 +1530,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
             itemBuilder: (context, index) {
               final actualIndex = _editHistory.length - 1 - index;
               final isCurrent = actualIndex == _historyIndex;
-              
+
               return ListTile(
                 title: Text(
                   '版本 ${actualIndex + 1}',
@@ -1450,9 +1571,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
       context: context,
       builder: (context) => AlertDialog(
         title: Text('版本 ${index + 1}'),
-        content: SingleChildScrollView(
-          child: Text(_editHistory[index]),
-        ),
+        content: SingleChildScrollView(child: Text(_editHistory[index])),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
@@ -1493,7 +1612,10 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
                   children: [
                     const Padding(
                       padding: EdgeInsets.all(8.0),
-                      child: Text('历史版本', style: TextStyle(fontWeight: FontWeight.bold)),
+                      child: Text(
+                        '历史版本',
+                        style: TextStyle(fontWeight: FontWeight.bold),
+                      ),
                     ),
                     Expanded(
                       child: SingleChildScrollView(
@@ -1513,7 +1635,10 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
                   children: [
                     const Padding(
                       padding: EdgeInsets.all(8.0),
-                      child: Text('当前版本', style: TextStyle(fontWeight: FontWeight.bold)),
+                      child: Text(
+                        '当前版本',
+                        style: TextStyle(fontWeight: FontWeight.bold),
+                      ),
                     ),
                     Expanded(
                       child: SingleChildScrollView(
@@ -1557,12 +1682,15 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
               _historyIndex = index;
               final tabProvider = context.read<TabProvider>();
               if (tabProvider.activeTab != null) {
-                tabProvider.updateTabContent(tabProvider.activeTab!.id, _controller.text);
+                tabProvider.updateTabContent(
+                  tabProvider.activeTab!.id,
+                  _controller.text,
+                );
               }
               if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('已恢复到历史版本')),
-                );
+                ScaffoldMessenger.of(
+                  context,
+                ).showSnackBar(const SnackBar(content: Text('已恢复到历史版本')));
               }
             },
             child: const Text('确认'),
@@ -1574,26 +1702,34 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
 
   void _openFileInTab(FileItem file) {
     final tabProvider = context.read<TabProvider>();
-    
+    final fileProvider = context.read<FileProvider>();
+
     if (tabProvider.hasFileTab(file.id)) {
       final existingTab = tabProvider.getTabByFileId(file.id);
       if (existingTab != null) {
         tabProvider.setActiveTab(existingTab.id);
       }
     } else {
+      final savedContent = fileProvider.getFileContent(file.id);
+      final initialContent = savedContent ?? '';
       final tab = TabItem(
         id: DateTime.now().millisecondsSinceEpoch.toString(),
         fileId: file.id,
         title: file.name,
-        content: '',
+        content: initialContent,
         isModified: false,
         isBlank: false,
       );
       tabProvider.addTab(tab);
       _editHistory.clear();
-      _editHistory.add('');
+      _editHistory.add(initialContent);
       _historyIndex = 0;
     }
+
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (context) => const EditorScreen()),
+    );
   }
 }
 
@@ -1637,7 +1773,9 @@ class _FileManagerDrawerState extends State<_FileManagerDrawer> {
                 Text(
                   '轻量高效的 Markdown 编辑器',
                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    color: Theme.of(context).colorScheme.onPrimaryContainer.withValues(alpha: 0.7),
+                    color: Theme.of(
+                      context,
+                    ).colorScheme.onPrimaryContainer.withValues(alpha: 0.7),
                   ),
                 ),
               ],
@@ -1679,18 +1817,23 @@ class _FileManagerDrawerState extends State<_FileManagerDrawer> {
               ],
             ),
           ),
-          ...fileProvider.getChildren(null).map((item) => 
-            _buildDrawerTreeItem(item, fileProvider, 0)
-          ),
+          ...fileProvider
+              .getChildren(null)
+              .map((item) => _buildDrawerTreeItem(item, fileProvider, 0)),
         ],
       ),
     );
   }
 
-  Widget _buildDrawerTreeItem(FileItem item, FileProvider fileProvider, int level) {
+  Widget _buildDrawerTreeItem(
+    FileItem item,
+    FileProvider fileProvider,
+    int level,
+  ) {
     final isExpanded = fileProvider.isFolderExpanded(item.id);
-    final hasChildren = item.isDirectory && fileProvider.getChildren(item.id).isNotEmpty;
-    
+    final hasChildren =
+        item.isDirectory && fileProvider.getChildren(item.id).isNotEmpty;
+
     return Column(
       children: [
         ListTile(
@@ -1717,17 +1860,13 @@ class _FileManagerDrawerState extends State<_FileManagerDrawer> {
               Icon(
                 item.isDirectory ? Icons.folder : Icons.description,
                 size: 24,
-                color: item.isDirectory 
-                    ? Theme.of(context).colorScheme.primary 
+                color: item.isDirectory
+                    ? Theme.of(context).colorScheme.primary
                     : null,
               ),
             ],
           ),
-          title: Text(
-            item.name,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
+          title: Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis),
           onTap: () {
             if (item.isDirectory) {
               if (hasChildren && !isExpanded) {
@@ -1740,9 +1879,11 @@ class _FileManagerDrawerState extends State<_FileManagerDrawer> {
           },
         ),
         if (item.isDirectory && isExpanded)
-          ...fileProvider.getChildren(item.id).map((child) => 
-            _buildDrawerTreeItem(child, fileProvider, level + 1)
-          ),
+          ...fileProvider
+              .getChildren(item.id)
+              .map(
+                (child) => _buildDrawerTreeItem(child, fileProvider, level + 1),
+              ),
       ],
     );
   }

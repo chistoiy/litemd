@@ -1,7 +1,9 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/services.dart';
+import 'package:permission_handler/permission_handler.dart';
 import '../providers/file_provider.dart';
 import '../providers/settings_provider.dart';
 import '../providers/tab_provider.dart';
@@ -21,27 +23,21 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
   String _searchQuery = '';
   bool _isSearching = false;
   int _searchScope = 0; // 0: 文件名+标签, 1: 文件名, 2: 标签
+  DateTime? _lastPressedAt;
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _initializeDemoData();
-      _initializeTabs();
     });
-  }
-
-  void _initializeTabs() {
-    final tabProvider = context.read<TabProvider>();
-    if (tabProvider.tabs.isEmpty) {
-      tabProvider.addBlankTab();
-    }
   }
 
   void _initializeDemoData() {
     if (!mounted) return;
     final fileProvider = context.read<FileProvider>();
-    
+
     if (fileProvider.files.isEmpty) {
       final demoDir1 = FileItem(
         id: 'dir1',
@@ -51,7 +47,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
         size: 0,
         lastModified: DateTime.now(),
       );
-      
+
       final demoDir2 = FileItem(
         id: 'dir2',
         name: '个人笔记',
@@ -60,7 +56,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
         size: 0,
         lastModified: DateTime.now(),
       );
-      
+
       final demoFile1 = FileItem(
         id: 'file1',
         name: '项目计划.md',
@@ -71,7 +67,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
         lastModified: DateTime.now().subtract(const Duration(days: 1)),
         tags: ['工作', '计划'],
       );
-      
+
       final demoFile2 = FileItem(
         id: 'file2',
         name: '读书心得.txt',
@@ -82,7 +78,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
         lastModified: DateTime.now().subtract(const Duration(days: 3)),
         tags: ['读书', '笔记'],
       );
-      
+
       final demoFile3 = FileItem(
         id: 'file3',
         name: '欢迎使用.md',
@@ -92,7 +88,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
         lastModified: DateTime.now(),
         tags: ['示例'],
       );
-      
+
       fileProvider.addFile(demoDir1);
       fileProvider.addFile(demoDir2);
       fileProvider.addFile(demoFile1);
@@ -103,25 +99,73 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
     }
   }
 
+  Future<void> _handlePop() async {
+    final fileProvider = context.read<FileProvider>();
+    print(
+      'FileManager _handlePop called, currentDirectoryId: ${fileProvider.currentDirectoryId}',
+    );
+
+    if (fileProvider.currentDirectoryId != null) {
+      print('FileManager: Navigating to parent');
+      fileProvider.navigateToParent();
+      return;
+    }
+
+    final now = DateTime.now();
+    if (_lastPressedAt == null ||
+        now.difference(_lastPressedAt!) > const Duration(seconds: 2)) {
+      _lastPressedAt = now;
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('再按一次返回键退出'),
+            duration: Duration(seconds: 2),
+          ),
+        );
+      }
+      return;
+    }
+
+    print('FileManager: Exiting app');
+    if (mounted) {
+      SystemNavigator.pop();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final fileProvider = context.watch<FileProvider>();
     final settingsProvider = context.watch<SettingsProvider>();
     final tabProvider = context.watch<TabProvider>();
+    final screenWidth = MediaQuery.of(context).size.width;
+    final dragWidth =
+        screenWidth * (settingsProvider.drawerEdgeDragWidthPercent / 100);
 
-    if (tabProvider.tabs.isNotEmpty) {
-      return const EditorScreen();
-    }
-    
-    return Scaffold(
-      appBar: _buildAppBar(fileProvider, settingsProvider),
-      body: _buildBody(fileProvider),
-      floatingActionButton: _buildFloatingActionButton(fileProvider, settingsProvider),
-      drawer: _buildDrawer(fileProvider),
+    return PopScope(
+      canPop: false,
+      onPopInvoked: (didPop) async {
+        if (didPop) return;
+        await _handlePop();
+      },
+      child: Scaffold(
+        key: _scaffoldKey,
+        appBar: _buildAppBar(fileProvider, settingsProvider),
+        body: _buildBody(fileProvider),
+        floatingActionButton: _buildFloatingActionButton(
+          fileProvider,
+          settingsProvider,
+        ),
+        drawer: _buildDrawer(fileProvider),
+        drawerEnableOpenDragGesture: true,
+        drawerEdgeDragWidth: dragWidth,
+      ),
     );
   }
 
-  PreferredSizeWidget _buildAppBar(FileProvider fileProvider, SettingsProvider settingsProvider) {
+  PreferredSizeWidget _buildAppBar(
+    FileProvider fileProvider,
+    SettingsProvider settingsProvider,
+  ) {
     if (fileProvider.isBatchSelectMode) {
       return AppBar(
         leading: IconButton(
@@ -186,22 +230,18 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
               ),
               const PopupMenuItem(
                 value: 1,
-                child: ListTile(
-                  title: Text('仅文件名'),
-                ),
+                child: ListTile(title: Text('仅文件名')),
               ),
               const PopupMenuItem(
                 value: 2,
-                child: ListTile(
-                  title: Text('仅标签'),
-                ),
+                child: ListTile(title: Text('仅标签')),
               ),
             ],
           ),
         ],
       );
     }
-    
+
     return AppBar(
       title: Text(_getCurrentTitle(fileProvider)),
       leading: fileProvider.currentDirectoryId == null
@@ -227,13 +267,21 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
           },
         ),
         PopupMenuButton<String>(
-          onSelected: (value) => _handleMenuAction(value, fileProvider, settingsProvider),
+          onSelected: (value) =>
+              _handleMenuAction(value, fileProvider, settingsProvider),
           itemBuilder: (context) => [
             const PopupMenuItem(
               value: 'import_folder',
               child: ListTile(
                 leading: Icon(Icons.folder_open),
                 title: Text('导入文件夹'),
+              ),
+            ),
+            const PopupMenuItem(
+              value: 'import_files',
+              child: ListTile(
+                leading: Icon(Icons.file_open),
+                title: Text('导入文件'),
               ),
             ),
             const PopupMenuItem(
@@ -297,21 +345,35 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
 
   Widget _buildBody(FileProvider fileProvider) {
     List<FileItem> files;
-    
+
     if (_isSearching && _searchQuery.isNotEmpty) {
       files = fileProvider.searchFiles(_searchQuery, scope: _searchScope);
     } else {
-      files = fileProvider.getFilteredChildren(fileProvider.currentDirectoryId);
+      if (fileProvider.filterExtension == null) {
+        files = fileProvider.getChildren(fileProvider.currentDirectoryId);
+      } else {
+        files = fileProvider.getFilteredChildren(
+          fileProvider.currentDirectoryId,
+        );
+      }
     }
-    
+
+    print(
+      'Building body - currentDirectoryId: ${fileProvider.currentDirectoryId}, files count: ${files.length}, filterExtension: ${fileProvider.filterExtension}',
+    );
+    for (final f in files) {
+      print('  Displaying: ${f.name} (isDir: ${f.isDirectory})');
+    }
+
     if (files.isEmpty) {
       return _buildEmptyState(fileProvider);
     }
-    
+
     return ListView.builder(
       padding: const EdgeInsets.symmetric(vertical: 8),
       itemCount: files.length,
-      itemBuilder: (context, index) => _buildFileItem(files[index], fileProvider),
+      itemBuilder: (context, index) =>
+          _buildFileItem(files[index], fileProvider),
     );
   }
 
@@ -320,26 +382,14 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(
-            Icons.folder_open,
-            size: 80,
-            color: Colors.grey[400],
-          ),
+          Icon(Icons.folder_open, size: 80, color: Colors.grey[400]),
           const SizedBox(height: 16),
           Text(
             '文件夹为空',
-            style: TextStyle(
-              fontSize: 18,
-              color: Colors.grey[600],
-            ),
+            style: TextStyle(fontSize: 18, color: Colors.grey[600]),
           ),
           const SizedBox(height: 8),
-          Text(
-            '点击右下角按钮新建文件或文件夹',
-            style: TextStyle(
-              color: Colors.grey[500],
-            ),
-          ),
+          Text('点击右下角按钮新建文件或文件夹', style: TextStyle(color: Colors.grey[500])),
           if (fileProvider.filterExtension != null) ...[
             const SizedBox(height: 16),
             FilledButton.icon(
@@ -355,11 +405,13 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
 
   String? _getMatchType(FileItem file) {
     if (!_isSearching || _searchQuery.isEmpty) return null;
-    
+
     final lowerQuery = _searchQuery.toLowerCase();
     final nameMatch = file.name.toLowerCase().contains(lowerQuery);
-    final tagMatch = file.tags.any((tag) => tag.toLowerCase().contains(lowerQuery));
-    
+    final tagMatch = file.tags.any(
+      (tag) => tag.toLowerCase().contains(lowerQuery),
+    );
+
     if (nameMatch && tagMatch) return '文件名+标签';
     if (nameMatch) return '文件名';
     if (tagMatch) return '标签';
@@ -370,22 +422,18 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
     final isSelected = fileProvider.selectedFileIds.contains(file.id);
     final isFavorite = fileProvider.favorites.any((f) => f.id == file.id);
     final matchType = _getMatchType(file);
-    
+
     if (fileProvider.isBatchSelectMode) {
       return CheckboxListTile(
         value: isSelected,
         onChanged: (_) => fileProvider.toggleSelection(file.id),
         secondary: Icon(
           file.isDirectory ? Icons.folder : Icons.description,
-          color: file.isDirectory 
-              ? Theme.of(context).colorScheme.primary 
+          color: file.isDirectory
+              ? Theme.of(context).colorScheme.primary
               : null,
         ),
-        title: Text(
-          file.name,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
+        title: Text(file.name, maxLines: 1, overflow: TextOverflow.ellipsis),
         subtitle: Text(
           _formatFileInfo(file),
           maxLines: 1,
@@ -393,33 +441,25 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
         ),
       );
     }
-    
+
     return ListTile(
       leading: Stack(
         children: [
           Icon(
             file.isDirectory ? Icons.folder : Icons.description,
-            color: file.isDirectory 
-                ? Theme.of(context).colorScheme.primary 
+            color: file.isDirectory
+                ? Theme.of(context).colorScheme.primary
                 : null,
           ),
           if (isFavorite)
             Positioned(
               top: -4,
               right: -4,
-              child: Icon(
-                Icons.star,
-                size: 16,
-                color: Colors.amber,
-              ),
+              child: Icon(Icons.star, size: 16, color: Colors.amber),
             ),
         ],
       ),
-      title: Text(
-        file.name,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-      ),
+      title: Text(file.name, maxLines: 1, overflow: TextOverflow.ellipsis),
       subtitle: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
@@ -439,17 +479,15 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
             ),
         ],
       ),
-      trailing: file.isDirectory 
+      trailing: file.isDirectory
           ? const Icon(Icons.chevron_right)
           : PopupMenuButton<String>(
-              onSelected: (value) => _handleFileAction(value, file, fileProvider),
+              onSelected: (value) =>
+                  _handleFileAction(value, file, fileProvider),
               itemBuilder: (context) => [
                 const PopupMenuItem(
                   value: 'open',
-                  child: ListTile(
-                    leading: Icon(Icons.edit),
-                    title: Text('编辑'),
-                  ),
+                  child: ListTile(leading: Icon(Icons.edit), title: Text('编辑')),
                 ),
                 const PopupMenuItem(
                   value: 'rename',
@@ -504,18 +542,18 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
     if (file.isDirectory) {
       return '文件夹';
     }
-    final size = file.size < 1024 
-        ? '${file.size} B' 
-        : file.size < 1024 * 1024 
-            ? '${(file.size / 1024).toStringAsFixed(1)} KB'
-            : '${(file.size / (1024 * 1024)).toStringAsFixed(1)} MB';
+    final size = file.size < 1024
+        ? '${file.size} B'
+        : file.size < 1024 * 1024
+        ? '${(file.size / 1024).toStringAsFixed(1)} KB'
+        : '${(file.size / (1024 * 1024)).toStringAsFixed(1)} MB';
     return '$size · ${_formatDate(file.lastModified)}';
   }
 
   String _formatDate(DateTime date) {
     final now = DateTime.now();
     final difference = now.difference(date);
-    
+
     if (difference.inDays == 0) {
       return '今天 ${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
     } else if (difference.inDays == 1) {
@@ -538,26 +576,31 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
 
   void _openFileInTab(FileItem file) {
     final tabProvider = context.read<TabProvider>();
-    
+    final fileProvider = context.read<FileProvider>();
+
     if (tabProvider.hasFileTab(file.id)) {
       final existingTab = tabProvider.getTabByFileId(file.id);
       if (existingTab != null) {
         tabProvider.setActiveTab(existingTab.id);
       }
     } else {
+      final savedContent = fileProvider.getFileContent(file.id);
       final tab = TabItem(
         id: DateTime.now().millisecondsSinceEpoch.toString(),
         fileId: file.id,
         title: file.name,
-        content: '',
+        content: savedContent ?? '',
         isModified: false,
         isBlank: false,
       );
       tabProvider.addTab(tab);
     }
+
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (context) => const EditorScreen()),
+    );
   }
-
-
 
   void _showFileOptions(FileItem file, FileProvider fileProvider) {
     showModalBottomSheet(
@@ -599,9 +642,9 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
                 Navigator.pop(context);
                 fileProvider.addToFavorites(file);
                 if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('已添加到收藏')),
-                  );
+                  ScaffoldMessenger.of(
+                    context,
+                  ).showSnackBar(const SnackBar(content: Text('已添加到收藏')));
                 }
               },
             ),
@@ -637,7 +680,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
 
   void _showRenameDialog(FileItem file, FileProvider fileProvider) {
     final controller = TextEditingController(text: file.name);
-    
+
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
@@ -662,9 +705,9 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
                 fileProvider.updateFile(file.copyWith(name: newName));
                 Navigator.pop(context);
                 if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('已重命名')),
-                  );
+                  ScaffoldMessenger.of(
+                    context,
+                  ).showSnackBar(const SnackBar(content: Text('已重命名')));
                 }
               }
             },
@@ -692,9 +735,9 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
               fileProvider.moveToRecycleBin(file);
               Navigator.pop(context);
               if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('已移到回收站')),
-                );
+                ScaffoldMessenger.of(
+                  context,
+                ).showSnackBar(const SnackBar(content: Text('已移到回收站')));
               }
             },
             child: const Text('删除'),
@@ -704,11 +747,9 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
     );
   }
 
-
-
   void _showNewFolderDialog(FileProvider fileProvider) {
     final controller = TextEditingController();
-    
+
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
@@ -742,9 +783,9 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
                 fileProvider.addFile(newFolder);
                 Navigator.pop(context);
                 if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('文件夹已创建')),
-                  );
+                  ScaffoldMessenger.of(
+                    context,
+                  ).showSnackBar(const SnackBar(content: Text('文件夹已创建')));
                 }
               }
             },
@@ -755,10 +796,13 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
     );
   }
 
-  void _showNewFileDialog(FileProvider fileProvider, SettingsProvider settingsProvider) {
+  void _showNewFileDialog(
+    FileProvider fileProvider,
+    SettingsProvider settingsProvider,
+  ) {
     final nameController = TextEditingController(text: '未命名文件');
     const extensions = ['md', 'markdown', 'mdown', 'mkd', 'mdx', 'txt'];
-    
+
     showDialog(
       context: context,
       builder: (context) {
@@ -784,10 +828,12 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
                     labelText: '文件格式',
                     border: OutlineInputBorder(),
                   ),
-                  items: extensions.map((ext) => DropdownMenuItem(
-                    value: ext,
-                    child: Text('.$ext'),
-                  )).toList(),
+                  items: extensions
+                      .map(
+                        (ext) =>
+                            DropdownMenuItem(value: ext, child: Text('.$ext')),
+                      )
+                      .toList(),
                   onChanged: (value) {
                     if (value != null) {
                       setDialogState(() {
@@ -821,9 +867,9 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
                     fileProvider.addToRecentFiles(newFile);
                     Navigator.pop(context);
                     if (mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('文件已创建')),
-                      );
+                      ScaffoldMessenger.of(
+                        context,
+                      ).showSnackBar(const SnackBar(content: Text('文件已创建')));
                     }
                   }
                 },
@@ -847,7 +893,10 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
             mainAxisSize: MainAxisSize.min,
             children: [
               ListTile(
-                title: const Text('回收站', style: TextStyle(fontWeight: FontWeight.bold)),
+                title: const Text(
+                  '回收站',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
                 trailing: TextButton(
                   onPressed: fileProvider.recycleBin.isEmpty
                       ? null
@@ -860,10 +909,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
               ),
               const Divider(),
               if (fileProvider.recycleBin.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.all(32),
-                  child: Text('回收站为空'),
-                )
+                const Padding(padding: EdgeInsets.all(32), child: Text('回收站为空'))
               else
                 Expanded(
                   child: ListView.builder(
@@ -936,9 +982,9 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
               fileProvider.clearRecycleBin();
               Navigator.pop(context);
               if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('回收站已清空')),
-                );
+                ScaffoldMessenger.of(
+                  context,
+                ).showSnackBar(const SnackBar(content: Text('回收站已清空')));
               }
             },
             child: const Text('清空'),
@@ -948,14 +994,20 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
     );
   }
 
-  Widget _buildFloatingActionButton(FileProvider fileProvider, SettingsProvider settingsProvider) {
+  Widget _buildFloatingActionButton(
+    FileProvider fileProvider,
+    SettingsProvider settingsProvider,
+  ) {
     return FloatingActionButton(
       child: const Icon(Icons.add),
       onPressed: () => _showCreateMenu(fileProvider, settingsProvider),
     );
   }
 
-  void _showCreateMenu(FileProvider fileProvider, SettingsProvider settingsProvider) {
+  void _showCreateMenu(
+    FileProvider fileProvider,
+    SettingsProvider settingsProvider,
+  ) {
     showModalBottomSheet(
       context: context,
       builder: (context) => SafeArea(
@@ -986,8 +1038,9 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
 
   Widget _buildTreeItem(FileItem item, FileProvider fileProvider, int level) {
     final isExpanded = fileProvider.isFolderExpanded(item.id);
-    final hasChildren = item.isDirectory && fileProvider.getChildren(item.id).isNotEmpty;
-    
+    final hasChildren =
+        item.isDirectory && fileProvider.getChildren(item.id).isNotEmpty;
+
     return Column(
       children: [
         ListTile(
@@ -1014,17 +1067,13 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
               Icon(
                 item.isDirectory ? Icons.folder : Icons.description,
                 size: 24,
-                color: item.isDirectory 
-                    ? Theme.of(context).colorScheme.primary 
+                color: item.isDirectory
+                    ? Theme.of(context).colorScheme.primary
                     : null,
               ),
             ],
           ),
-          title: Text(
-            item.name,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
+          title: Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis),
           onTap: () {
             if (item.isDirectory) {
               if (hasChildren && !isExpanded) {
@@ -1040,9 +1089,9 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
           },
         ),
         if (item.isDirectory && isExpanded)
-          ...fileProvider.getChildren(item.id).map((child) => 
-            _buildTreeItem(child, fileProvider, level + 1)
-          ),
+          ...fileProvider
+              .getChildren(item.id)
+              .map((child) => _buildTreeItem(child, fileProvider, level + 1)),
       ],
     );
   }
@@ -1074,7 +1123,9 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
                 Text(
                   '轻量高效的 Markdown 编辑器',
                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    color: Theme.of(context).colorScheme.onPrimaryContainer.withValues(alpha: 0.7),
+                    color: Theme.of(
+                      context,
+                    ).colorScheme.onPrimaryContainer.withValues(alpha: 0.7),
                   ),
                 ),
               ],
@@ -1096,8 +1147,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
                 ),
                 IconButton(
                   icon: const Icon(Icons.refresh, size: 18),
-                  onPressed: () {
-                  },
+                  onPressed: () {},
                   tooltip: '刷新',
                 ),
                 IconButton(
@@ -1117,39 +1167,36 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
               ],
             ),
           ),
-          ...fileProvider.getChildren(null).map((item) => 
-            _buildTreeItem(item, fileProvider, 0)
-          ),
+          ...fileProvider
+              .getChildren(null)
+              .map((item) => _buildTreeItem(item, fileProvider, 0)),
           const Divider(),
           if (fileProvider.authorizedPaths.isNotEmpty) ...[
             const Padding(
               padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               child: Text(
                 '已授权文件夹',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.bold,
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+              ),
+            ),
+            ...fileProvider.authorizedPaths.map(
+              (path) => ListTile(
+                dense: true,
+                leading: const Icon(Icons.folder_special, size: 20),
+                title: Text(
+                  path.split('/').last.isNotEmpty ? path.split('/').last : path,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 14),
+                ),
+                subtitle: Text(
+                  path,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 10),
                 ),
               ),
             ),
-            ...fileProvider.authorizedPaths.map((path) => ListTile(
-              dense: true,
-              leading: const Icon(Icons.folder_special, size: 20),
-              title: Text(
-                path.split('/').last.isNotEmpty 
-                    ? path.split('/').last 
-                    : path,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 14),
-              ),
-              subtitle: Text(
-                path,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 10),
-              ),
-            )),
             const Divider(),
           ],
           ListTile(
@@ -1197,7 +1244,9 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
               Navigator.pop(context);
               Navigator.push(
                 context,
-                MaterialPageRoute(builder: (context) => const WebDAVSettingsScreen()),
+                MaterialPageRoute(
+                  builder: (context) => const WebDAVSettingsScreen(),
+                ),
               );
             },
           ),
@@ -1223,7 +1272,10 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
           mainAxisSize: MainAxisSize.min,
           children: [
             ListTile(
-              title: const Text('收藏', style: TextStyle(fontWeight: FontWeight.bold)),
+              title: const Text(
+                '收藏',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
               trailing: IconButton(
                 icon: const Icon(Icons.close),
                 onPressed: () => Navigator.pop(context),
@@ -1231,10 +1283,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
             ),
             const Divider(),
             if (fileProvider.favorites.isEmpty)
-              const Padding(
-                padding: EdgeInsets.all(32),
-                child: Text('暂无收藏'),
-              )
+              const Padding(padding: EdgeInsets.all(32), child: Text('暂无收藏'))
             else
               Expanded(
                 child: ListView.builder(
@@ -1283,7 +1332,10 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   ListTile(
-                    title: const Text('最近文件', style: TextStyle(fontWeight: FontWeight.bold)),
+                    title: const Text(
+                      '最近文件',
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
                     trailing: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -1317,7 +1369,9 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
                           final file = fileProvider.recentFiles[index];
                           return ListTile(
                             leading: Icon(
-                              file.isDirectory ? Icons.folder : Icons.description,
+                              file.isDirectory
+                                  ? Icons.folder
+                                  : Icons.description,
                             ),
                             title: Text(file.name),
                             subtitle: Column(
@@ -1362,17 +1416,21 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
   void _showSettings() {
     Navigator.push(
       context,
-      MaterialPageRoute(
-        builder: (context) => const SettingsScreen(),
-      ),
+      MaterialPageRoute(builder: (context) => const SettingsScreen()),
     );
-
   }
 
-  void _handleMenuAction(String action, FileProvider fileProvider, SettingsProvider settingsProvider) {
+  void _handleMenuAction(
+    String action,
+    FileProvider fileProvider,
+    SettingsProvider settingsProvider,
+  ) {
     switch (action) {
       case 'import_folder':
         _importFolder(fileProvider);
+        break;
+      case 'import_files':
+        _importFiles(fileProvider);
         break;
       case 'new_folder':
         _showNewFolderDialog(fileProvider);
@@ -1392,22 +1450,337 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
     }
   }
 
-  Future<void> _importFolder(FileProvider fileProvider) async {
+  Future<void> _scanAndImportDirectory(
+    String dirPath,
+    FileProvider fileProvider,
+    String? parentId,
+    String basePath,
+  ) async {
+    print('=== SAF_DEBUG: Starting directory scan ===');
+    print('SAF_DEBUG: Scanning directory: $dirPath');
+
+    final dir = Directory(dirPath);
+    if (!await dir.exists()) {
+      print('SAF_DEBUG: Directory does not exist: $dirPath');
+      return;
+    }
+
     try {
-      final directory = await FilePicker.platform.getDirectoryPath();
-      if (directory != null && mounted) {
-        await fileProvider.addAuthorizedPath(directory);
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('已授权访问: $directory')),
+      final entities = await dir.list(followLinks: false).toList();
+      print('SAF_DEBUG: Found ${entities.length} entities in $dirPath');
+
+      final List<Directory> subDirectories = [];
+      int fileCount = 0;
+      int dirCount = 0;
+
+      for (int i = 0; i < entities.length; i++) {
+        final entity = entities[i];
+        final path = entity.path;
+
+        final name = path.split(Platform.pathSeparator).last;
+        if (name.startsWith('.')) {
+          print('SAF_DEBUG: Skipping hidden file/dir: $name');
+          continue;
+        }
+
+        print('SAF_DEBUG: Processing entity $i: $path');
+        print(
+          'SAF_DEBUG: Entity type check - isDirectory: ${entity is Directory}, isFile: ${entity is File}',
+        );
+
+        if (entity is Directory) {
+          print('SAF_DEBUG:  -> Directory: $name');
+          dirCount++;
+
+          final folderId = 'dir_${DateTime.now().millisecondsSinceEpoch}_$i';
+          final relativePath = path.substring(basePath.length);
+          final folderPath = relativePath.isEmpty
+              ? '/$name'
+              : relativePath.replaceAll(Platform.pathSeparator, '/');
+
+          final folderItem = FileItem(
+            id: folderId,
+            name: name,
+            path: folderPath,
+            parentId: parentId,
+            isDirectory: true,
+            size: 0,
+            lastModified: DateTime.now(),
+          );
+          fileProvider.addFile(folderItem);
+          print('SAF_DEBUG:  Added directory: $name');
+
+          subDirectories.add(Directory(path));
+        } else if (entity is File) {
+          print('SAF_DEBUG:  -> File: $name');
+
+          final lowerName = name.toLowerCase();
+          print('SAF_DEBUG:  Lowercase name: $lowerName');
+
+          bool isSupported = false;
+          if (lowerName.endsWith('.md')) {
+            isSupported = true;
+            print('SAF_DEBUG:  Supported: .md');
+          } else if (lowerName.endsWith('.txt')) {
+            isSupported = true;
+            print('SAF_DEBUG:  Supported: .txt');
+          } else if (lowerName.endsWith('.md.txt')) {
+            isSupported = true;
+            print('SAF_DEBUG:  Supported: .md.txt');
+          } else if (lowerName.endsWith('.markdown')) {
+            isSupported = true;
+            print('SAF_DEBUG:  Supported: .markdown');
+          } else if (lowerName.endsWith('.mdown')) {
+            isSupported = true;
+            print('SAF_DEBUG:  Supported: .mdown');
+          } else if (lowerName.endsWith('.mkd')) {
+            isSupported = true;
+            print('SAF_DEBUG:  Supported: .mkd');
+          } else if (lowerName.endsWith('.mdx')) {
+            isSupported = true;
+            print('SAF_DEBUG:  Supported: .mdx');
+          }
+
+          if (isSupported) {
+            print('SAF_DEBUG:  -> Supported file, adding...');
+            fileCount++;
+
+            try {
+              final file = File(path);
+              final fileStat = await file.stat();
+              final fileId = 'file_${DateTime.now().millisecondsSinceEpoch}_$i';
+              final relativePath = path.substring(basePath.length);
+              final filePath = relativePath.isEmpty
+                  ? '/$name'
+                  : relativePath.replaceAll(Platform.pathSeparator, '/');
+
+              String fileContent = '';
+              try {
+                fileContent = await file.readAsString();
+              } catch (e) {
+                print('SAF_DEBUG:  Failed to read file: $e');
+              }
+
+              final fileItem = FileItem(
+                id: fileId,
+                name: name,
+                path: filePath,
+                parentId: parentId,
+                isDirectory: false,
+                size: fileStat.size,
+                lastModified: fileStat.modified,
+              );
+              fileProvider.addFile(fileItem);
+              print('SAF_DEBUG:  Added file: $name');
+
+              await fileProvider.saveFileContent(fileId, fileContent);
+            } catch (e) {
+              print('SAF_DEBUG:  Error processing file $name: $e');
+              print('SAF_DEBUG:  Stack trace: ${StackTrace.current}');
+            }
+          } else {
+            print('SAF_DEBUG:  -> Not supported, skipping');
+          }
+        } else {
+          print('SAF_DEBUG:  -> Unknown entity type, skipping');
+        }
+      }
+
+      print(
+        'SAF_DEBUG: Scan complete - Directories: $dirCount, Files: $fileCount',
+      );
+
+      for (final subDir in subDirectories) {
+        final subDirPath = subDir.path;
+        final subDirName = subDirPath.split(Platform.pathSeparator).last;
+        print('Now scanning subdirectory: $subDirName');
+
+        final currentDirFiles = fileProvider.files
+            .where((f) => f.isDirectory && f.path.endsWith('/$subDirName'))
+            .toList();
+
+        if (currentDirFiles.isNotEmpty) {
+          final subDirId = currentDirFiles.first.id;
+          await _scanAndImportDirectory(
+            subDirPath,
+            fileProvider,
+            subDirId,
+            basePath,
           );
         }
       }
     } catch (e) {
+      print('Error scanning directory $dirPath: $e');
+      print('Stack trace: ${StackTrace.current}');
+    }
+  }
+
+  Future<bool> _requestStoragePermissions() async {
+    if (Platform.isAndroid) {
+      print('SAF_DEBUG: Requesting storage permissions...');
+
+      if (await Permission.manageExternalStorage.isGranted) {
+        print('SAF_DEBUG: MANAGE_EXTERNAL_STORAGE already granted');
+        return true;
+      }
+
+      print('SAF_DEBUG: Requesting permissions...');
+      Map<Permission, PermissionStatus> permissions = await [
+        Permission.storage,
+        Permission.manageExternalStorage,
+      ].request();
+
+      print('SAF_DEBUG: Permission results: $permissions');
+
+      final allGranted = permissions.values.every((status) => status.isGranted);
+      print('SAF_DEBUG: All permissions granted: $allGranted');
+      return allGranted;
+    }
+
+    return true;
+  }
+
+  Future<void> _importFolder(FileProvider fileProvider) async {
+    print('=== SAF_DEBUG: Starting folder import ===');
+
+    final hasPermission = await _requestStoragePermissions();
+    if (!hasPermission) {
+      print('SAF_DEBUG: Storage permissions not granted');
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('导入文件夹失败')),
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('需要存储权限才能导入文件夹')));
+      }
+      return;
+    }
+
+    try {
+      final directory = await FilePicker.platform.getDirectoryPath();
+      print('SAF_DEBUG: Selected directory: $directory');
+
+      if (directory != null && mounted) {
+        fileProvider.clearFilter();
+        await fileProvider.addAuthorizedPath(directory);
+
+        final dirName = directory.split(Platform.pathSeparator).last;
+        print('SAF_DEBUG: Directory name: $dirName');
+
+        final rootFolderId = DateTime.now().millisecondsSinceEpoch.toString();
+        final rootFolder = FileItem(
+          id: rootFolderId,
+          name: dirName,
+          path: '/$dirName',
+          isDirectory: true,
+          size: 0,
+          lastModified: DateTime.now(),
         );
+        fileProvider.addFile(rootFolder);
+        print('SAF_DEBUG: Added root folder: $dirName');
+
+        await _scanAndImportDirectory(
+          directory,
+          fileProvider,
+          rootFolderId,
+          directory,
+        );
+
+        print('=== SAF_DEBUG: Import complete! All files in provider: ===');
+        int totalDirs = 0;
+        int totalFiles = 0;
+        for (final file in fileProvider.files) {
+          print(
+            'SAF_DEBUG:  - ${file.name} (isDir: ${file.isDirectory}, parentId: ${file.parentId})',
+          );
+          if (file.isDirectory) {
+            totalDirs++;
+          } else {
+            totalFiles++;
+          }
+        }
+        print(
+          'SAF_DEBUG: Total in provider - Dirs: $totalDirs, Files: $totalFiles',
+        );
+
+        if (mounted) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text('已导入目录: $directory')));
+        }
+      } else {
+        print('SAF_DEBUG: No directory selected or not mounted');
+      }
+    } catch (e, stackTrace) {
+      print('SAF_DEBUG: Error importing folder: $e');
+      print('SAF_DEBUG: Stack trace: $stackTrace');
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('导入文件夹失败: $e')));
+      }
+    }
+  }
+
+  Future<void> _importFiles(FileProvider fileProvider) async {
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['md', 'markdown', 'mdown', 'mkd', 'mdx', 'txt'],
+        allowMultiple: true,
+      );
+
+      if (result != null && result.files.isNotEmpty && mounted) {
+        fileProvider.clearFilter();
+
+        int importedCount = 0;
+
+        for (final platformFile in result.files) {
+          final path = platformFile.path;
+          if (path == null) continue;
+
+          final name = platformFile.name;
+          print('Importing file: $name');
+
+          try {
+            final file = File(path);
+            final fileStat = await file.stat();
+            final fileId =
+                'file_${DateTime.now().millisecondsSinceEpoch}_$importedCount';
+
+            String fileContent = '';
+            try {
+              fileContent = await file.readAsString();
+            } catch (e) {
+              print('Failed to read file: $e');
+            }
+
+            final fileItem = FileItem(
+              id: fileId,
+              name: name,
+              path: '/$name',
+              parentId: fileProvider.currentDirectoryId,
+              isDirectory: false,
+              size: fileStat.size,
+              lastModified: fileStat.modified,
+            );
+            fileProvider.addFile(fileItem);
+            await fileProvider.saveFileContent(fileId, fileContent);
+            importedCount++;
+          } catch (e) {
+            print('Error importing file $name: $e');
+          }
+        }
+
+        if (mounted) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text('已导入 $importedCount 个文件')));
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('导入文件失败: $e')));
       }
     }
   }
@@ -1431,23 +1804,29 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
                   : null,
             ),
             const Divider(),
-            ...['md', 'markdown', 'mdown', 'mkd', 'mdx', 'txt'].map((ext) => ListTile(
-              title: Text('.$ext'),
-              onTap: () {
-                fileProvider.setFilterExtension(ext);
-                Navigator.pop(context);
-              },
-              trailing: fileProvider.filterExtension == ext
-                  ? const Icon(Icons.check)
-                  : null,
-            )),
+            ...['md', 'markdown', 'mdown', 'mkd', 'mdx', 'txt'].map(
+              (ext) => ListTile(
+                title: Text('.$ext'),
+                onTap: () {
+                  fileProvider.setFilterExtension(ext);
+                  Navigator.pop(context);
+                },
+                trailing: fileProvider.filterExtension == ext
+                    ? const Icon(Icons.check)
+                    : null,
+              ),
+            ),
           ],
         ),
       ),
     );
   }
 
-  void _handleFileAction(String action, FileItem file, FileProvider fileProvider) {
+  void _handleFileAction(
+    String action,
+    FileItem file,
+    FileProvider fileProvider,
+  ) {
     switch (action) {
       case 'open':
         fileProvider.addToRecentFiles(file);
@@ -1470,16 +1849,16 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
         if (isFavorite) {
           fileProvider.removeFromFavorites(file.id);
           if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('已取消收藏')),
-            );
+            ScaffoldMessenger.of(
+              context,
+            ).showSnackBar(const SnackBar(content: Text('已取消收藏')));
           }
         } else {
           fileProvider.addToFavorites(file);
           if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('已添加到收藏')),
-            );
+            ScaffoldMessenger.of(
+              context,
+            ).showSnackBar(const SnackBar(content: Text('已添加到收藏')));
           }
         }
         break;
@@ -1500,9 +1879,9 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
             fileProvider.moveFile(file.id, targetDirId);
             Navigator.pop(context);
             if (mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('已移动')),
-              );
+              ScaffoldMessenger.of(
+                context,
+              ).showSnackBar(const SnackBar(content: Text('已移动')));
             }
           }),
         ),
@@ -1521,9 +1900,9 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
             fileProvider.copyFile(file.id, targetDirId);
             Navigator.pop(context);
             if (mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('已复制')),
-              );
+              ScaffoldMessenger.of(
+                context,
+              ).showSnackBar(const SnackBar(content: Text('已复制')));
             }
           }),
         ),
@@ -1531,7 +1910,10 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
     );
   }
 
-  Widget _buildDirectorySelector(FileProvider fileProvider, Function(String?) onSelect) {
+  Widget _buildDirectorySelector(
+    FileProvider fileProvider,
+    Function(String?) onSelect,
+  ) {
     final directories = fileProvider.files.where((f) => f.isDirectory).toList();
     return ListView.builder(
       shrinkWrap: true,
@@ -1600,9 +1982,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
             width: 80,
             child: Text(
               '$label:',
-              style: TextStyle(
-                color: Theme.of(context).colorScheme.secondary,
-              ),
+              style: TextStyle(color: Theme.of(context).colorScheme.secondary),
             ),
           ),
           Expanded(
@@ -1639,7 +2019,8 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
   String _formatSize(int size) {
     if (size < 1024) return '$size B';
     if (size < 1024 * 1024) return '${(size / 1024).toStringAsFixed(1)} KB';
-    if (size < 1024 * 1024 * 1024) return '${(size / (1024 * 1024)).toStringAsFixed(1)} MB';
+    if (size < 1024 * 1024 * 1024)
+      return '${(size / (1024 * 1024)).toStringAsFixed(1)} MB';
     return '${(size / (1024 * 1024 * 1024)).toStringAsFixed(1)} GB';
   }
 
@@ -1652,7 +2033,9 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('确认删除'),
-        content: Text('确定要删除选中的 ${fileProvider.selectedFileIds.length} 项吗？\n文件将移动到回收站。'),
+        content: Text(
+          '确定要删除选中的 ${fileProvider.selectedFileIds.length} 项吗？\n文件将移动到回收站。',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
@@ -1664,9 +2047,9 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
               fileProvider.deleteSelected();
               Navigator.pop(context);
               if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('已删除选中项')),
-                );
+                ScaffoldMessenger.of(
+                  context,
+                ).showSnackBar(const SnackBar(content: Text('已删除选中项')));
               }
             },
             child: const Text('删除'),
